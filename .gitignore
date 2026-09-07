@@ -16,17 +16,15 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# ML project generated outputs
+# Keep only the required dataset files in Git
 *.joblib
-*.xlsx
-*.csv
 *.png
 *.txt
-
-# Large project outputs
-
-data/
-
+models/
+reports/
+!data/
+!data/*.xlsx
+!data/*.csv
 
 # Keep project source files tracked
 !src/
