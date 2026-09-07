@@ -1,0 +1,34 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+
+# ML project generated outputs
+*.joblib
+*.xlsx
+*.csv
+*.png
+*.txt
+
+# Large project outputs
+models/
+data/
+reports/
+
+# Keep project source files tracked
+!src/
+!README.md
+!requirements.txt
