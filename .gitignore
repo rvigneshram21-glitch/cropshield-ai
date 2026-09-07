@@ -24,9 +24,9 @@ Thumbs.db
 *.txt
 
 # Large project outputs
-models/
+
 data/
-reports/
+
 
 # Keep project source files tracked
 !src/
