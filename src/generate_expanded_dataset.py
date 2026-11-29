@@ -4,9 +4,8 @@
 from __future__ import annotations
 
 import argparse
-import math
 from pathlib import Path
-from typing import Dict, Iterable, List, Tuple
+from typing import Dict, List, Tuple
 
 import numpy as np
 import pandas as pd

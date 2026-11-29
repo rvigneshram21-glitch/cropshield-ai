@@ -30,3 +30,7 @@ reports/
 !src/
 !README.md
 !requirements.txt
+
+# Local Wi-Fi credentials
+secrets.h
+.vscode/

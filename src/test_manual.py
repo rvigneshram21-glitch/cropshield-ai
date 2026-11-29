@@ -1,100 +1,99 @@
-"""Manual terminal testing interface for entering sensor values or running field test cases."""
+"""Manual testing interface for CropShield AI providing interactive CLI and field scenarios."""
 
 import argparse
 import sys
 from pathlib import Path
 
-# Add project root
+# Add project root to sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.config import CROP_TO_INDEX, INDEX_TO_CROP
 from src.predict import display_prediction_terminal, predict_sensor_data
 
 PRESET_SCENARIOS = [
     {
-        "name": "Water Stress Field (Low moisture, High temp, No rain)",
+        "name": "Scenario 1: Water Stress Field (Low soil moisture, high ambient temp, clear sky)",
         "data": {
             "Crop_Type": "Tomato",
-            "Soil_Moisture": 18.0,
-            "Soil_Temperature": 31.0,
-            "Ambient_Temperature": 36.5,
-            "Ambient_Humidity": 40.0,
+            "Soil_Moisture": 16.5,
+            "Soil_Temperature": 32.0,
+            "Ambient_Temperature": 37.0,
+            "Ambient_Humidity": 38.0,
             "Rain_Detected": 0,
-            "Nitrogen": 45.0,
-            "Phosphorus": 30.0,
-            "Potassium": 110.0,
-            "Light_Lux": 70000.0,
         },
     },
     {
-        "name": "Normal Field (Optimal conditions)",
+        "name": "Scenario 2: Normal Optimal Field (Optimal moisture and temperature parameters)",
         "data": {
             "Crop_Type": "Tomato",
-            "Soil_Moisture": 58.0,
+            "Soil_Moisture": 55.0,
             "Soil_Temperature": 24.0,
-            "Ambient_Temperature": 26.5,
-            "Ambient_Humidity": 65.0,
+            "Ambient_Temperature": 27.0,
+            "Ambient_Humidity": 62.0,
             "Rain_Detected": 0,
-            "Nitrogen": 50.0,
-            "Phosphorus": 35.0,
-            "Potassium": 145.0,
-            "Light_Lux": 45000.0,
         },
     },
     {
-        "name": "Nutrient Deficiency Field (Low NPK, Normal environmental conditions)",
+        "name": "Scenario 3: Severe Heat Stress (Elevated soil and air temperatures, no rain)",
+        "data": {
+            "Crop_Type": "Maize",
+            "Soil_Moisture": 28.0,
+            "Soil_Temperature": 41.5,
+            "Ambient_Temperature": 44.0,
+            "Ambient_Humidity": 22.0,
+            "Rain_Detected": 0,
+        },
+    },
+    {
+        "name": "Scenario 4: Rain Failsafe Override (Low moisture but active precipitation -> Pump must be OFF)",
+        "data": {
+            "Crop_Type": "Groundnut",
+            "Soil_Moisture": 18.0,
+            "Soil_Temperature": 28.0,
+            "Ambient_Temperature": 29.0,
+            "Ambient_Humidity": 85.0,
+            "Rain_Detected": 1,
+        },
+    },
+    {
+        "name": "Scenario 5: High Moisture Safety Cutoff (Waterlogged soil >= 80% -> Pump must be OFF)",
+        "data": {
+            "Crop_Type": "Rice",
+            "Soil_Moisture": 88.5,
+            "Soil_Temperature": 26.0,
+            "Ambient_Temperature": 28.0,
+            "Ambient_Humidity": 90.0,
+            "Rain_Detected": 0,
+        },
+    },
+    {
+        "name": "Scenario 6: Hardware Sensor Fault (Out of range / NaN reading)",
         "data": {
             "Crop_Type": "Wheat",
-            "Soil_Moisture": 52.0,
+            "Soil_Moisture": 105.0,  # Invalid reading
             "Soil_Temperature": 25.0,
             "Ambient_Temperature": 27.0,
             "Ambient_Humidity": 60.0,
             "Rain_Detected": 0,
-            "Nitrogen": 12.0,
-            "Phosphorus": 8.0,
-            "Potassium": 30.0,
-            "Light_Lux": 50000.0,
-        },
-    },
-    {
-        "name": "Extreme Heat Stress Field (Very high soil & ambient temp)",
-        "data": {
-            "Crop_Type": "Millet",
-            "Soil_Moisture": 30.0,
-            "Soil_Temperature": 38.5,
-            "Ambient_Temperature": 43.0,
-            "Ambient_Humidity": 25.0,
-            "Rain_Detected": 0,
-            "Nitrogen": 40.0,
-            "Phosphorus": 28.0,
-            "Potassium": 120.0,
-            "Light_Lux": 85000.0,
-        },
-    },
-    {
-        "name": "Saturated Soil with Precipitation (Excess water, Rain detected)",
-        "data": {
-            "Crop_Type": "Rice",
-            "Soil_Moisture": 92.0,
-            "Soil_Temperature": 24.0,
-            "Ambient_Temperature": 27.0,
-            "Ambient_Humidity": 90.0,
-            "Rain_Detected": 1,
-            "Nitrogen": 48.0,
-            "Phosphorus": 32.0,
-            "Potassium": 135.0,
-            "Light_Lux": 25000.0,
         },
     },
 ]
 
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+
 def run_interactive_prompt():
-    """Interactively prompts user for all 10 agricultural sensor features."""
+    """Interactively prompts user for the 6 agricultural sensor features."""
     print("=" * 60)
-    print("      MANUAL SENSOR ENTRY — SMART FARMING ASSISTANT")
+    print("CROPSHIELD AI - MANUAL 6-FEATURE SENSOR PROMPT")
     print("=" * 60)
-    print("Enter field sensor telemetry below (or press Enter for default):")
+    print("Available crops (or enter 0-19):")
+    crops_preview = ", ".join([f"{idx}:{name}" for name, idx in sorted(CROP_TO_INDEX.items(), key=lambda x: x[1])])
+    print(crops_preview)
+    print("-" * 60)
 
     def get_input(prompt_text, default_val, cast_func=float):
         val = input(f"{prompt_text} [{default_val}]: ").strip()
@@ -103,61 +102,53 @@ def run_interactive_prompt():
         try:
             return cast_func(val)
         except Exception:
+            print(f"Invalid entry. Using default: {default_val}")
             return default_val
 
-    crop_type = get_input("Crop Type (e.g. Tomato, Rice, Wheat)", "Tomato", str)
-    soil_moisture = get_input("Soil Moisture (%)", 18.5)
-    soil_temp = get_input("Soil Temperature (°C)", 31.2)
-    amb_temp = get_input("Ambient Temperature (°C)", 36.4)
-    amb_humidity = get_input("Ambient Humidity (%)", 41.8)
-    rain_detected = get_input("Rain Detected (0 or 1)", 0, int)
-    nitrogen = get_input("Nitrogen (N)", 42.0)
-    phosphorus = get_input("Phosphorus (P)", 31.0)
-    potassium = get_input("Potassium (K)", 117.0)
-    light_lux = get_input("Light Lux", 68000.0)
+    crop_in = get_input("Select Crop Name or Index", "Tomato", cast_func=str)
+    if crop_in.isdigit():
+        crop_name = INDEX_TO_CROP.get(int(crop_in), "Tomato")
+    else:
+        crop_name = crop_in.capitalize() if crop_in.capitalize() in CROP_TO_INDEX else "Tomato"
+
+    soil_moisture = get_input("Soil Moisture (0 - 100 %)", 22.5)
+    soil_temp = get_input("Soil Temperature (°C)", 30.0)
+    amb_temp = get_input("Ambient Temperature (°C)", 35.0)
+    amb_hum = get_input("Ambient Humidity (0 - 100 %)", 45.0)
+    rain = get_input("Rain Detected (0=No, 1=Yes)", 0, cast_func=int)
 
     sensor_data = {
-        "Crop_Type": crop_type,
+        "Crop_Type": crop_name,
         "Soil_Moisture": soil_moisture,
         "Soil_Temperature": soil_temp,
         "Ambient_Temperature": amb_temp,
-        "Ambient_Humidity": amb_humidity,
-        "Rain_Detected": rain_detected,
-        "Nitrogen": nitrogen,
-        "Phosphorus": phosphorus,
-        "Potassium": potassium,
-        "Light_Lux": light_lux,
+        "Ambient_Humidity": amb_hum,
+        "Rain_Detected": rain,
     }
 
     result = predict_sensor_data(sensor_data)
-    display_prediction_terminal(sensor_data, result)
+    display_prediction_terminal(result, sensor_data)
 
 
-def run_batch_scenarios():
-    """Runs through preset field scenarios non-interactively."""
-    print("=" * 60)
-    print("   AUTOMATED PRESET SCENARIO VERIFICATION")
-    print("=" * 60)
+def run_scenarios():
+    """Runs all automated preset scenarios to demonstrate safety and AI logic."""
+    print("=" * 70)
+    print("RUNNING ALL CROPSHIELD AI TEST SCENARIOS")
+    print("=" * 70)
+
     for sc in PRESET_SCENARIOS:
-        print(f"\n>>> TESTING SCENARIO: {sc['name']}")
+        print(f"\n>>> Running: {sc['name']}")
         result = predict_sensor_data(sc["data"])
-        display_prediction_terminal(sc["data"], result)
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Manual terminal testing for Smart Farming ML.")
-    parser.add_argument(
-        "--batch",
-        action="store_true",
-        help="Run non-interactive preset field scenarios.",
-    )
-    args = parser.parse_args()
-
-    if args.batch or not sys.stdin.isatty():
-        run_batch_scenarios()
-    else:
-        run_interactive_prompt()
+        display_prediction_terminal(result, sc["data"])
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="CropShield AI Manual Prediction Utility")
+    parser.add_argument("--interactive", action="store_true", help="Launch interactive CLI entry")
+    parser.add_argument("--scenarios", action="store_true", help="Run preset field scenarios")
+    args = parser.parse_args()
+
+    if args.interactive:
+        run_interactive_prompt()
+    else:
+        run_scenarios()

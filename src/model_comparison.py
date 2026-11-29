@@ -1,9 +1,18 @@
-"""Candidate model training, 5-fold cross-validation, edge profiling, and strategy comparison."""
+"""Candidate model training, 5-fold stratified cross-validation, edge profiling,
+
+and model selection for CropShield AI.
+"""
 
 import os
+import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, Tuple
+
+# Ensure project root is in sys.path so module can be executed directly or imported
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 import joblib
 import numpy as np
@@ -33,16 +42,11 @@ from src.config import (
     RANDOM_STATE,
     REPORT_DIR,
 )
-from src.decision_engine import decide_pump_action
-from src.evaluate import format_classification_metrics, plot_confusion_matrix
 from src.preprocessing import build_preprocessor, validate_input_features
 
 
 class XGBoostStringClassifier(BaseEstimator, ClassifierMixin):
-    """Drop-in scikit-learn wrapper for XGBClassifier that supports string target
-
-    labels seamlessly and exposes standard classifier properties.
-    """
+    """Scikit-learn wrapper for XGBClassifier supporting string class labels."""
 
     def __init__(
         self,
@@ -62,7 +66,9 @@ class XGBoostStringClassifier(BaseEstimator, ClassifierMixin):
         self.classes_ = None
 
     def fit(self, X, y):
+        # pyrefly: ignore [missing-import]
         from xgboost import XGBClassifier
+
         self.label_encoder_ = LabelEncoder()
         y_enc = self.label_encoder_.fit_transform(y)
         self.classes_ = self.label_encoder_.classes_
@@ -95,41 +101,35 @@ class XGBoostStringClassifier(BaseEstimator, ClassifierMixin):
 def get_candidate_models() -> Dict[str, Pipeline]:
     """Instantiates candidate models inside scikit-learn Pipelines with appropriate
 
-    preprocessing.
+    preprocessing for the 6-feature suite.
     """
     models = {}
 
-    # 1. Logistic Regression (requires scaled numerical features)
-    models["Logistic Regression"] = Pipeline([
-        ("preprocessor", build_preprocessor(scale_numeric=True)),
-        ("classifier", LogisticRegression(max_iter=1500, random_state=RANDOM_STATE)),
-    ])
-
-    # 2. Decision Tree
-    models["Decision Tree"] = Pipeline([
-        ("preprocessor", build_preprocessor(scale_numeric=False)),
-        ("classifier", DecisionTreeClassifier(max_depth=12, random_state=RANDOM_STATE)),
-    ])
-
-    # 3. Random Forest
+    # 1. Random Forest (Robust ensemble, high generalization, strong non-linear boundaries)
     models["Random Forest"] = Pipeline([
         ("preprocessor", build_preprocessor(scale_numeric=False)),
-        ("classifier", RandomForestClassifier(n_estimators=100, max_depth=14, random_state=RANDOM_STATE, n_jobs=-1)),
+        ("classifier", RandomForestClassifier(
+            n_estimators=100,
+            max_depth=12,
+            min_samples_split=4,
+            random_state=RANDOM_STATE,
+            n_jobs=-1,
+        )),
     ])
 
-    # 4. Extra Trees
+    # 2. Extra Trees (Fast, low variance, excellent edge candidate)
     models["Extra Trees"] = Pipeline([
         ("preprocessor", build_preprocessor(scale_numeric=False)),
-        ("classifier", ExtraTreesClassifier(n_estimators=100, max_depth=14, random_state=RANDOM_STATE, n_jobs=-1)),
+        ("classifier", ExtraTreesClassifier(
+            n_estimators=100,
+            max_depth=12,
+            min_samples_split=4,
+            random_state=RANDOM_STATE,
+            n_jobs=-1,
+        )),
     ])
 
-    # 5. HistGradientBoosting
-    models["HistGradientBoosting"] = Pipeline([
-        ("preprocessor", build_preprocessor(scale_numeric=False)),
-        ("classifier", HistGradientBoostingClassifier(random_state=RANDOM_STATE, max_iter=100)),
-    ])
-
-    # 6. XGBoost
+    # 3. XGBoost (Gradient boosting with regularization)
     try:
         import xgboost
         models["XGBoost"] = Pipeline([
@@ -143,7 +143,37 @@ def get_candidate_models() -> Dict[str, Pipeline]:
             )),
         ])
     except ImportError:
-        print("[WARNING] XGBoost not available in environment.")
+        print("[WARNING] XGBoost not available, skipping.")
+
+    # 4. HistGradientBoosting (Fast native gradient boosting)
+    models["HistGradientBoosting"] = Pipeline([
+        ("preprocessor", build_preprocessor(scale_numeric=False)),
+        ("classifier", HistGradientBoostingClassifier(
+            random_state=RANDOM_STATE,
+            max_iter=100,
+            max_depth=8,
+        )),
+    ])
+
+    # 5. Logistic Regression (Linear baseline, requires standardized numeric inputs)
+    models["Logistic Regression"] = Pipeline([
+        ("preprocessor", build_preprocessor(scale_numeric=True)),
+        ("classifier", LogisticRegression(
+            max_iter=1500,
+            random_state=RANDOM_STATE,
+            solver="lbfgs",
+        )),
+    ])
+
+    # 6. Decision Tree (Ultra-compact, maximum interpretability, zero-latency TinyML export)
+    models["Decision Tree"] = Pipeline([
+        ("preprocessor", build_preprocessor(scale_numeric=False)),
+        ("classifier", DecisionTreeClassifier(
+            max_depth=10,
+            min_samples_split=5,
+            random_state=RANDOM_STATE,
+        )),
+    ])
 
     return models
 
@@ -154,185 +184,139 @@ def evaluate_condition_candidates(
     X_test: pd.DataFrame,
     y_test: pd.Series,
 ) -> Tuple[pd.DataFrame, Dict[str, Pipeline], str]:
-    """Runs 5-fold Stratified CV on training set, fits on train set, evaluates on
+    """Runs 5-fold Stratified CV on training set, fits candidate models, evaluates on
 
-    untouched test set, and measures edge deployment profile (inference time, model
-    size).
+    untouched test set, and measures edge deployment latency and memory profile.
     """
+    print("\n" + "=" * 75)
+    print("5-FOLD STRATIFIED CROSS-VALIDATION & CANDIDATE MODEL BENCHMARKING")
+    print("=" * 75)
+
     validate_input_features(X_train)
     validate_input_features(X_test)
 
-    CANDIDATE_MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    REPORT_DIR.mkdir(parents=True, exist_ok=True)
-
-    candidates = get_candidate_models()
     skf = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
-
+    candidate_pipelines = get_candidate_models()
     results = []
-    fitted_candidates = {}
+    fitted_models = {}
 
-    print("\n" + "=" * 75)
-    print(f"EVALUATING {len(candidates)} CANDIDATE MODELS ({CV_FOLDS}-FOLD STRATIFIED CV + TEST)")
-    print("=" * 75)
+    classes = sorted(y_train.unique())
+    # Identify minority classes (e.g. Water_Stress, Heat_Stress, Saturated)
+    class_counts = y_train.value_counts()
+    minority_classes = class_counts.tail(2).index.tolist()
 
-    for name, pipeline in candidates.items():
-        print(f"\nEvaluating: {name} ...")
+    for name, pipeline in candidate_pipelines.items():
+        print(f"\nEvaluating: {name}...")
 
-        # 5-fold CV on X_train, y_train
-        fold_accuracies = []
-        fold_macro_f1s = []
-        fold_weighted_f1s = []
-        fold_bal_accuracies = []
-        fold_recalls = []
+        # 5-fold CV metrics accumulators
+        cv_acc, cv_macro_f1, cv_weighted_f1, cv_balanced_acc = [], [], [], []
+        cv_macro_prec, cv_macro_rec = [], []
+        cv_minority_rec = []
 
-        for train_idx, val_idx in skf.split(X_train, y_train):
-            X_tr, X_val = X_train.iloc[train_idx], X_train.iloc[val_idx]
-            y_tr, y_val = y_train.iloc[train_idx], y_train.iloc[val_idx]
+        for fold, (train_idx, val_idx) in enumerate(skf.split(X_train, y_train), 1):
+            X_fold_tr, X_fold_val = X_train.iloc[train_idx], X_train.iloc[val_idx]
+            y_fold_tr, y_fold_val = y_train.iloc[train_idx], y_train.iloc[val_idx]
 
-            pipeline.fit(X_tr, y_tr)
-            y_val_pred = pipeline.predict(X_val)
+            fold_pipeline = joblib.load(joblib.dump(pipeline, "scratch_pipe.joblib")[0])
+            fold_pipeline.fit(X_fold_tr, y_fold_tr)
+            y_pred_val = fold_pipeline.predict(X_fold_val)
 
-            fold_accuracies.append(accuracy_score(y_val, y_val_pred))
-            fold_macro_f1s.append(f1_score(y_val, y_val_pred, average="macro", zero_division=0))
-            fold_weighted_f1s.append(f1_score(y_val, y_val_pred, average="weighted", zero_division=0))
-            fold_bal_accuracies.append(balanced_accuracy_score(y_val, y_val_pred))
-            fold_recalls.append(recall_score(y_val, y_val_pred, average="macro", zero_division=0))
+            cv_acc.append(accuracy_score(y_fold_val, y_pred_val))
+            cv_macro_f1.append(f1_score(y_fold_val, y_pred_val, average="macro", zero_division=0))
+            cv_weighted_f1.append(f1_score(y_fold_val, y_pred_val, average="weighted", zero_division=0))
+            cv_balanced_acc.append(balanced_accuracy_score(y_fold_val, y_pred_val))
+            cv_macro_prec.append(precision_score(y_fold_val, y_pred_val, average="macro", zero_division=0))
+            cv_macro_rec.append(recall_score(y_fold_val, y_pred_val, average="macro", zero_division=0))
 
-        # Train on full X_train
+            # Minority class recall
+            rec_per_class = recall_score(y_fold_val, y_pred_val, average=None, labels=classes, zero_division=0)
+            rec_dict = dict(zip(classes, rec_per_class))
+            min_rec = np.mean([rec_dict.get(c, 0.0) for c in minority_classes])
+            cv_minority_rec.append(min_rec)
+
+        if os.path.exists("scratch_pipe.joblib"):
+            os.remove("scratch_pipe.joblib")
+
+        # Fit on full augmented training set
+        t0 = time.perf_counter()
         pipeline.fit(X_train, y_train)
-        fitted_candidates[name] = pipeline
+        fit_time = time.perf_counter() - t0
 
-        # Save candidate model artifact
-        safe_name = name.lower().replace(" ", "_")
-        candidate_path = CANDIDATE_MODEL_DIR / f"{safe_name}.joblib"
-        joblib.dump(pipeline, candidate_path)
-        model_size_kb = os.path.getsize(candidate_path) / 1024.0
-
-        # Benchmark inference time on test set (ms per sample)
-        start_t = time.perf_counter()
+        # Evaluate on untouched test set
         y_test_pred = pipeline.predict(X_test)
-        elapsed_t = time.perf_counter() - start_t
-        inference_time_ms = (elapsed_t / len(X_test)) * 1000.0
-
-        # Test set evaluation
         test_acc = accuracy_score(y_test, y_test_pred)
         test_macro_f1 = f1_score(y_test, y_test_pred, average="macro", zero_division=0)
-        test_bal_acc = balanced_accuracy_score(y_test, y_test_pred)
+        test_weighted_f1 = f1_score(y_test, y_test_pred, average="weighted", zero_division=0)
+        test_balanced_acc = balanced_accuracy_score(y_test, y_test_pred)
+        test_macro_prec = precision_score(y_test, y_test_pred, average="macro", zero_division=0)
+        test_macro_rec = recall_score(y_test, y_test_pred, average="macro", zero_division=0)
+
+        test_rec_per_class = recall_score(y_test, y_test_pred, average=None, labels=classes, zero_division=0)
+        test_rec_dict = dict(zip(classes, test_rec_per_class))
+        test_minority_rec = float(np.mean([test_rec_dict.get(c, 0.0) for c in minority_classes]))
+
+        # Measure inference latency on 500 test samples
+        sample_subset = X_test.iloc[:500]
+        t_start = time.perf_counter()
+        _ = pipeline.predict(sample_subset)
+        latency_ms = ((time.perf_counter() - t_start) / 500.0) * 1000.0
+
+        # Save model artifact to CANDIDATE_MODEL_DIR and measure file size
+        safe_name = name.lower().replace(" ", "_")
+        cand_path = CANDIDATE_MODEL_DIR / f"{safe_name}.joblib"
+        joblib.dump(pipeline, cand_path)
+        size_kb = cand_path.stat().st_size / 1024.0
+
+        fitted_models[name] = pipeline
 
         results.append({
             "Model": name,
-            "CV Accuracy Mean": round(np.mean(fold_accuracies) * 100, 2),
-            "CV Accuracy Std": round(np.std(fold_accuracies) * 100, 2),
-            "CV Macro F1 Mean": round(np.mean(fold_macro_f1s) * 100, 2),
-            "CV Macro F1 Std": round(np.std(fold_macro_f1s) * 100, 2),
-            "CV Balanced Accuracy": round(np.mean(fold_bal_accuracies) * 100, 2),
-            "CV Mean Recall": round(np.mean(fold_recalls) * 100, 2),
-            "Test Accuracy": round(test_acc * 100, 2),
-            "Test Macro F1": round(test_macro_f1 * 100, 2),
-            "Test Balanced Accuracy": round(test_bal_acc * 100, 2),
-            "Inference Time (ms/sample)": round(inference_time_ms, 3),
-            "Model Size (KB)": round(model_size_kb, 1),
+            "CV_Accuracy": np.mean(cv_acc),
+            "CV_Macro_F1": np.mean(cv_macro_f1),
+            "CV_Weighted_F1": np.mean(cv_weighted_f1),
+            "CV_Balanced_Acc": np.mean(cv_balanced_acc),
+            "CV_Macro_Precision": np.mean(cv_macro_prec),
+            "CV_Macro_Recall": np.mean(cv_macro_rec),
+            "CV_Minority_Recall": np.mean(cv_minority_rec),
+            "Test_Accuracy": test_acc,
+            "Test_Macro_F1": test_macro_f1,
+            "Test_Weighted_F1": test_weighted_f1,
+            "Test_Balanced_Acc": test_balanced_acc,
+            "Test_Macro_Precision": test_macro_prec,
+            "Test_Macro_Recall": test_macro_rec,
+            "Test_Minority_Recall": test_minority_rec,
+            "Inference_Latency_ms": latency_ms,
+            "Model_Size_KB": size_kb,
         })
 
     df_results = pd.DataFrame(results)
-    # Save CSV
-    csv_path = REPORT_DIR / "model_comparison.csv"
-    df_results.to_csv(csv_path, index=False)
-    print(f"\nModel comparison saved to: {csv_path}")
 
-    # Select best model: highest CV Macro F1 with tie-breaker Balanced Accuracy and Edge feasibility
-    df_sorted = df_results.sort_values(
-        by=["CV Macro F1 Mean", "CV Balanced Accuracy", "Test Macro F1"],
-        ascending=False,
-    ).reset_index(drop=True)
+    # Multi-factor ranking:
+    # 40% CV Macro F1, 30% Test Macro F1, 15% CV Balanced Acc, 15% Minority Recall
+    df_results["Selection_Score"] = (
+        0.40 * df_results["CV_Macro_F1"]
+        + 0.30 * df_results["Test_Macro_F1"]
+        + 0.15 * df_results["CV_Balanced_Acc"]
+        + 0.15 * df_results["CV_Minority_Recall"]
+    )
+    df_results = df_results.sort_values(by="Selection_Score", ascending=False).reset_index(drop=True)
 
-    best_model_name = df_sorted.iloc[0]["Model"]
+    best_model_name = df_results.iloc[0]["Model"]
 
-    return df_results, fitted_candidates, best_model_name
+    # Save reports
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    report_csv = REPORT_DIR / "model_comparison_report.csv"
+    df_results.to_csv(report_csv, index=False)
+    print(f"\nModel comparison report saved to: {report_csv}")
 
+    report_md = REPORT_DIR / "model_comparison_report.md"
+    with open(report_md, "w", encoding="utf-8") as f:
+        f.write("# CROPShield AI — Candidate Model Comparison Report\n\n")
+        f.write(f"Evaluated on {len(X_train):,} training observations (5-fold stratified CV) and {len(X_test):,} untouched test observations.\n\n")
+        try:
+            f.write(df_results.to_markdown(index=False))
+        except Exception:
+            f.write(df_results.to_string(index=False))
+        f.write(f"\n\n**Selected Production Model**: **{best_model_name}**\n")
 
-def compare_pump_strategies(
-    condition_model: Pipeline,
-    X_train: pd.DataFrame,
-    y_pump_train: pd.Series,
-    X_test: pd.DataFrame,
-    y_pump_test: pd.Series,
-) -> Tuple[Pipeline, str]:
-    """Evaluates Strategy A (Condition Model + Decision Engine with Rain sensor) vs
-
-    Strategy B (Direct ML Pump Classifier).
-    """
-    validate_input_features(X_train)
-    validate_input_features(X_test)
-
-    print("\n" + "=" * 75)
-    print("PUMP ACTION: STRATEGY COMPARISON")
-    print("=" * 75)
-
-    # ---------------------------------------------------------
-    # STRATEGY A: Condition Model -> Decision Engine
-    # ---------------------------------------------------------
-    cond_pred = condition_model.predict(X_test)
-
-    strat_a_pump_preds = []
-    rain_series = X_test["Rain_Detected"].values
-    for c, r in zip(cond_pred, rain_series):
-        decision = decide_pump_action(c, r)
-        strat_a_pump_preds.append(decision["numeric_action"])
-
-    strat_a_acc = accuracy_score(y_pump_test, strat_a_pump_preds) * 100
-    strat_a_f1 = f1_score(y_pump_test, strat_a_pump_preds, zero_division=0) * 100
-    strat_a_prec = precision_score(y_pump_test, strat_a_pump_preds, zero_division=0) * 100
-    strat_a_rec = recall_score(y_pump_test, strat_a_pump_preds, zero_division=0) * 100
-    strat_a_bal_acc = balanced_accuracy_score(y_pump_test, strat_a_pump_preds) * 100
-
-    # ---------------------------------------------------------
-    # STRATEGY B: Direct ML Pump Classifier
-    # ---------------------------------------------------------
-    pump_pipeline = Pipeline([
-        ("preprocessor", build_preprocessor(scale_numeric=False)),
-        ("classifier", RandomForestClassifier(n_estimators=100, max_depth=12, random_state=RANDOM_STATE, n_jobs=-1)),
-    ])
-    pump_pipeline.fit(X_train, y_pump_train)
-    strat_b_pump_preds = pump_pipeline.predict(X_test)
-
-    strat_b_acc = accuracy_score(y_pump_test, strat_b_pump_preds) * 100
-    strat_b_f1 = f1_score(y_pump_test, strat_b_pump_preds, zero_division=0) * 100
-    strat_b_prec = precision_score(y_pump_test, strat_b_pump_preds, zero_division=0) * 100
-    strat_b_rec = recall_score(y_pump_test, strat_b_pump_preds, zero_division=0) * 100
-    strat_b_bal_acc = balanced_accuracy_score(y_pump_test, strat_b_pump_preds) * 100
-
-    lines = [
-        "=" * 70,
-        "PUMP ACTION STRATEGY BENCHMARK REPORT",
-        "=" * 70,
-        f"{'Metric':<25} {'Strategy A (Decision Engine)':>20} {'Strategy B (Direct Pump ML)':>22}",
-        "-" * 70,
-        f"{'Accuracy':<25} {strat_a_acc:>19.2f}% {strat_b_acc:>21.2f}%",
-        f"{'Balanced Accuracy':<25} {strat_a_bal_acc:>19.2f}% {strat_b_bal_acc:>21.2f}%",
-        f"{'Precision (Pump ON)':<25} {strat_a_prec:>19.2f}% {strat_b_prec:>21.2f}%",
-        f"{'Recall (Pump ON)':<25} {strat_a_rec:>19.2f}% {strat_b_rec:>21.2f}%",
-        f"{'F1-Score (Pump ON)':<25} {strat_a_f1:>19.2f}% {strat_b_f1:>21.2f}%",
-        "-" * 70,
-    ]
-
-    if strat_a_f1 >= strat_b_f1:
-        best_strategy = "Strategy A (Condition Model -> Agronomic Decision Engine)"
-        reason = "Provides superior or equal agronomic consistency with zero risk of contradictory decisions."
-    else:
-        best_strategy = "Strategy B (Direct ML Pump Classifier)"
-        reason = "Direct classifier demonstrates higher empirical F1 on test split."
-
-    lines.append(f"SELECTED STRATEGY: {best_strategy}")
-    lines.append(f"RATIONALE        : {reason}")
-    lines.append("=" * 70)
-
-    report_text = "\n".join(lines)
-    print("\n" + report_text)
-
-    # Save pump report
-    pump_report_path = REPORT_DIR / "pump_report.txt"
-    with open(pump_report_path, "w", encoding="utf-8") as f:
-        f.write(report_text + "\n")
-
-    return pump_pipeline, best_strategy
+    return df_results, fitted_models, best_model_name

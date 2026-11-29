@@ -1,17 +1,22 @@
 """Exploratory Data Analysis (EDA) module for inspecting dataset and generating comprehensive HTML reports."""
 
+import sys
 from pathlib import Path
-from typing import Dict, Any
+from typing import Any, Dict
+
+# Ensure project root is in sys.path so module can be executed directly or imported
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 import pandas as pd
-import numpy as np
 
 from src.config import (
-    ORIGINAL_DATA_PATH,
-    REPORT_DIR,
-    FEATURE_COLUMNS,
     CONDITION_TARGET,
+    FEATURE_COLUMNS,
+    ORIGINAL_DATA_PATH,
     PUMP_TARGET,
+    REPORT_DIR,
 )
 
 
@@ -24,7 +29,10 @@ def run_eda(data_path: Path = ORIGINAL_DATA_PATH) -> Dict[str, Any]:
     if not data_path.exists():
         raise FileNotFoundError(f"Dataset file not found at: {data_path}")
 
-    df = pd.read_excel(data_path)
+    if str(data_path).endswith(".csv"):
+        df = pd.read_csv(data_path)
+    else:
+        df = pd.read_excel(data_path)
 
     n_rows, n_cols = df.shape
     missing_counts = df.isnull().sum().to_dict()
